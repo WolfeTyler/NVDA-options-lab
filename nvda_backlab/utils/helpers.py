@@ -1,245 +1,232 @@
-"""Helper utilities for validation and common calculations."""
+"""Utility helper functions for the NVDA options backtesting toolkit.
 
+This module provides common utility functions used across the backtesting
+engine, including date handling, data validation, and formatting helpers.
+"""
+
+from datetime import date, datetime, timedelta
+from typing import List, Optional, Sequence, Tuple, Union
 import numpy as np
-from datetime import datetime, date
-from typing import Union
 import pandas as pd
 
 
-def validate_positive(value: float, name: str) -> float:
-    """
-    Validate that a value is positive.
+DateLike = Union[str, date, datetime, pd.Timestamp]
+
+
+def parse_date(date_input: DateLike) -> date:
+    """Parse various date formats into a date object.
     
-    Parameters
-    ----------
-    value : float
-        Value to validate
-    name : str
-        Name of the parameter for error messages
-        
-    Returns
-    -------
-    float
-        The validated value
-        
-    Raises
-    ------
-    ValueError
-        If value is not positive
-    """
-    if value <= 0:
-        raise ValueError(f"{name} must be positive, got {value}")
-    return value
-
-
-def validate_non_negative(value: float, name: str) -> float:
-    """
-    Validate that a value is non-negative.
+    Handles multiple input formats including strings, datetime objects,
+    and pandas Timestamps.
     
-    Parameters
-    ----------
-    value : float
-        Value to validate
-    name : str
-        Name of the parameter for error messages
+    Args:
+        date_input: Date in various formats:
+            - String: 'YYYY-MM-DD', 'MM/DD/YYYY', 'YYYY/MM/DD'
+            - datetime.date or datetime.datetime
+            - pandas.Timestamp
+            
+    Returns:
+        A datetime.date object.
         
-    Returns
-    -------
-    float
-        The validated value
+    Raises:
+        ValueError: If the date format is not recognized.
         
-    Raises
-    ------
-    ValueError
-        If value is negative
+    Example:
+        >>> parse_date('2024-01-15')
+        datetime.date(2024, 1, 15)
+        >>> parse_date(datetime(2024, 1, 15, 10, 30))
+        datetime.date(2024, 1, 15)
     """
-    if value < 0:
-        raise ValueError(f"{name} must be non-negative, got {value}")
-    return value
-
-
-def validate_expiry(expiry: Union[datetime, date, str]) -> datetime:
-    """
-    Validate and convert expiry to datetime.
+    if isinstance(date_input, date) and not isinstance(date_input, datetime):
+        return date_input
     
-    Parameters
-    ----------
-    expiry : Union[datetime, date, str]
-        Expiration date in various formats
-        
-    Returns
-    -------
-    datetime
-        Validated expiry as datetime
-        
-    Raises
-    ------
-    ValueError
-        If expiry format is invalid
-    """
-    if isinstance(expiry, datetime):
-        return expiry
-    elif isinstance(expiry, date):
-        return datetime.combine(expiry, datetime.min.time())
-    elif isinstance(expiry, str):
-        # Try common date formats
-        formats = ["%Y-%m-%d", "%m/%d/%Y", "%d-%m-%Y", "%Y%m%d"]
+    if isinstance(date_input, datetime):
+        return date_input.date()
+    
+    if isinstance(date_input, pd.Timestamp):
+        return date_input.date()
+    
+    if isinstance(date_input, str):
+        # Try common formats
+        formats = ["%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y"]
         for fmt in formats:
             try:
-                return datetime.strptime(expiry, fmt)
+                return datetime.strptime(date_input, fmt).date()
             except ValueError:
                 continue
-        raise ValueError(f"Could not parse expiry date: {expiry}")
-    else:
-        raise ValueError(f"Invalid expiry type: {type(expiry)}")
-
-
-def annualize_volatility(
-    returns: Union[np.ndarray, pd.Series],
-    periods_per_year: int = 252
-) -> float:
-    """
-    Calculate annualized volatility from returns.
+        raise ValueError(f"Could not parse date string: '{date_input}'")
     
-    Parameters
-    ----------
-    returns : Union[np.ndarray, pd.Series]
-        Period returns (e.g., daily returns)
-    periods_per_year : int
-        Number of periods per year (252 for daily, 52 for weekly)
-        
-    Returns
-    -------
-    float
-        Annualized volatility
-    """
-    if isinstance(returns, pd.Series):
-        returns = returns.values
-        
-    returns = returns[~np.isnan(returns)]
-    
-    if len(returns) < 2:
-        return 0.0
-        
-    return np.std(returns, ddof=1) * np.sqrt(periods_per_year)
+    raise ValueError(f"Unsupported date type: {type(date_input).__name__}")
 
 
-def trading_days_to_expiry(
-    current_date: Union[datetime, date],
-    expiry_date: Union[datetime, date],
-    holidays: list = None
+def trading_days_between(
+    start_date: DateLike,
+    end_date: DateLike,
+    holidays: Optional[Sequence[DateLike]] = None,
 ) -> int:
+    """Calculate number of trading days between two dates.
+    
+    Excludes weekends and optionally provided holidays.
+    
+    Args:
+        start_date: Start date (inclusive).
+        end_date: End date (inclusive).
+        holidays: Optional sequence of holiday dates to exclude.
+        
+    Returns:
+        Number of trading days between the dates.
+        
+    Example:
+        >>> trading_days_between('2024-01-01', '2024-01-05')
+        4  # Mon-Thu (Fri would be 5th day)
     """
-    Calculate trading days between two dates.
+    start = parse_date(start_date)
+    end = parse_date(end_date)
     
-    Parameters
-    ----------
-    current_date : Union[datetime, date]
-        Start date
-    expiry_date : Union[datetime, date]
-        End date
-    holidays : list, optional
-        List of holiday dates to exclude
-        
-    Returns
-    -------
-    int
-        Number of trading days
-    """
-    if isinstance(current_date, datetime):
-        current_date = current_date.date()
-    if isinstance(expiry_date, datetime):
-        expiry_date = expiry_date.date()
-        
-    if holidays is None:
-        holidays = []
-        
-    # Convert holidays to date objects
-    holidays = [
-        h.date() if isinstance(h, datetime) else h
-        for h in holidays
-    ]
+    if start > end:
+        start, end = end, start
     
-    # Use pandas business day calculation
-    bdays = pd.bdate_range(start=current_date, end=expiry_date, freq='B')
+    holiday_set = set()
+    if holidays:
+        holiday_set = {parse_date(h) for h in holidays}
     
-    # Exclude holidays
-    trading_days = [d.date() for d in bdays if d.date() not in holidays]
+    count = 0
+    current = start
+    while current <= end:
+        if current.weekday() < 5 and current not in holiday_set:
+            count += 1
+        current += timedelta(days=1)
     
-    return len(trading_days)
+    return count
 
 
-def time_to_expiry_years(
-    current_date: Union[datetime, date],
-    expiry_date: Union[datetime, date],
-    trading_days_per_year: int = 252
+def annualize_returns(
+    returns: Union[float, np.ndarray, pd.Series],
+    periods_per_year: int = 252,
+) -> Union[float, np.ndarray, pd.Series]:
+    """Annualize periodic returns.
+    
+    Converts returns from their native frequency to annual equivalent
+    using compound growth formula.
+    
+    Args:
+        returns: Periodic return(s) as decimal (e.g., 0.01 for 1%).
+        periods_per_year: Number of periods in a year (252 for daily).
+        
+    Returns:
+        Annualized return(s) in same format as input.
+        
+    Example:
+        >>> annualize_returns(0.001, 252)  # 0.1% daily
+        0.286...  # ~28.6% annually
+    """
+    return (1 + returns) ** periods_per_year - 1
+
+
+def calculate_sharpe_ratio(
+    returns: Union[np.ndarray, pd.Series],
+    risk_free_rate: float = 0.0,
+    periods_per_year: int = 252,
 ) -> float:
-    """
-    Calculate time to expiry in years based on trading days.
+    """Calculate annualized Sharpe ratio.
     
-    Parameters
-    ----------
-    current_date : Union[datetime, date]
-        Start date
-    expiry_date : Union[datetime, date]
-        End date  
-    trading_days_per_year : int
-        Number of trading days per year
+    Measures risk-adjusted return as excess return per unit of volatility.
+    
+    Args:
+        returns: Array of periodic returns.
+        risk_free_rate: Annualized risk-free rate (default 0).
+        periods_per_year: Number of periods per year for annualization.
         
-    Returns
-    -------
-    float
-        Time to expiry in years
+    Returns:
+        Annualized Sharpe ratio.
+        
+    Note:
+        Returns NaN if volatility is zero or near-zero.
     """
-    days = trading_days_to_expiry(current_date, expiry_date)
-    return max(0, days / trading_days_per_year)
+    if len(returns) < 2:
+        return np.nan
+    
+    excess_returns = returns - risk_free_rate / periods_per_year
+    mean_excess = np.mean(excess_returns)
+    std_excess = np.std(excess_returns, ddof=1)
+    
+    if std_excess < 1e-10:
+        return np.nan
+    
+    return float(mean_excess / std_excess * np.sqrt(periods_per_year))
 
 
-def calculate_log_returns(prices: Union[np.ndarray, pd.Series]) -> np.ndarray:
-    """
-    Calculate log returns from price series.
+def calculate_max_drawdown(
+    equity_curve: Union[np.ndarray, pd.Series],
+) -> Tuple[float, int, int]:
+    """Calculate maximum drawdown from an equity curve.
     
-    Parameters
-    ----------
-    prices : Union[np.ndarray, pd.Series]
-        Price series
+    Args:
+        equity_curve: Array or Series of portfolio values over time.
         
-    Returns
-    -------
-    np.ndarray
-        Log returns
+    Returns:
+        Tuple of (max_drawdown, peak_index, trough_index) where:
+            - max_drawdown: Maximum percentage decline from peak (as positive decimal)
+            - peak_index: Index of the peak before max drawdown
+            - trough_index: Index of the trough during max drawdown
+            
+    Example:
+        >>> equity = [100, 110, 105, 115, 100, 120]
+        >>> dd, peak, trough = calculate_max_drawdown(equity)
+        >>> print(f"Max DD: {dd:.1%}")  # From 115 to 100 = 13.0%
     """
-    if isinstance(prices, pd.Series):
-        prices = prices.values
-        
-    prices = prices[~np.isnan(prices)]
+    equity = np.asarray(equity_curve)
     
-    if len(prices) < 2:
-        return np.array([])
-        
-    return np.diff(np.log(prices))
+    if len(equity) < 2:
+        return 0.0, 0, 0
+    
+    # Calculate running maximum
+    running_max = np.maximum.accumulate(equity)
+    
+    # Calculate drawdowns
+    drawdowns = (running_max - equity) / running_max
+    
+    # Find maximum drawdown
+    trough_idx = int(np.argmax(drawdowns))
+    peak_idx = int(np.argmax(equity[:trough_idx + 1])) if trough_idx > 0 else 0
+    max_dd = float(drawdowns[trough_idx])
+    
+    return max_dd, peak_idx, trough_idx
 
 
-def calculate_simple_returns(prices: Union[np.ndarray, pd.Series]) -> np.ndarray:
-    """
-    Calculate simple returns from price series.
+def format_currency(value: float, decimals: int = 2) -> str:
+    """Format a number as USD currency string.
     
-    Parameters
-    ----------
-    prices : Union[np.ndarray, pd.Series]
-        Price series
+    Args:
+        value: Numeric value to format.
+        decimals: Number of decimal places.
         
-    Returns
-    -------
-    np.ndarray
-        Simple returns
+    Returns:
+        Formatted currency string.
+        
+    Example:
+        >>> format_currency(1234.5)
+        '$1,234.50'
+        >>> format_currency(-500)
+        '-$500.00'
     """
-    if isinstance(prices, pd.Series):
-        prices = prices.values
-        
-    prices = prices[~np.isnan(prices)]
+    if value < 0:
+        return f"-${abs(value):,.{decimals}f}"
+    return f"${value:,.{decimals}f}"
+
+
+def format_percentage(value: float, decimals: int = 2) -> str:
+    """Format a decimal as percentage string.
     
-    if len(prices) < 2:
-        return np.array([])
+    Args:
+        value: Decimal value (e.g., 0.15 for 15%).
+        decimals: Number of decimal places in output.
         
-    return np.diff(prices) / prices[:-1]
+    Returns:
+        Formatted percentage string.
+        
+    Example:
+        >>> format_percentage(0.156)
+        '15.60%'
+    """
+    return f"{value * 100:.{decimals}f}%"
